@@ -871,6 +871,12 @@ a:hover { color: var(--red); }
   animation: breathe 1.2s ease-in-out infinite;
 }
 
+.sched-pens {
+  font-size: 0.6rem;
+  font-family: var(--font-mono);
+  color: var(--text-3);
+}
+
 .sched-vs {
   font-family: var(--font-mono);
   font-size: 0.65rem;
@@ -1732,6 +1738,12 @@ a:hover { color: var(--red); }
   font-size: 0.95rem;
   color: var(--text-1);
   padding: 0 0.15rem;
+}
+
+.feed-result-pens {
+  font-family: var(--font-mono);
+  font-size: 0.65rem;
+  color: var(--text-3);
 }
 
 .feed-right {
