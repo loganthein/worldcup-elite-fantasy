@@ -12,7 +12,8 @@
  * Depends on globals from app.js (loaded before this script):
  *   calculateScores, determineAdvancedTeams, computeGroupStandings,
  *   findTeamGroup, PARTICIPANTS, TEAM_FLAGS, TEAM_OWNER, OWNER_COLORS,
- *   SCORING, ROUND_SCORE_KEY, TIER_A, GROUPS, isFinished, isLive
+ *   SCORING, ROUND_SCORE_KEY, TIER_A, GROUPS, isFinished, isLive,
+ *   getMatchOutcome
  *
  * Depends on escHtml from leaderboard.js (loaded before this script).
  */
@@ -140,8 +141,10 @@ class NotificationEngine {
         const os  = isHome ? m.awayScore : m.homeScore;
         const opp = isHome ? m.awayTeam  : m.homeTeam;
         const flag = TEAM_FLAGS[teamName] || '';
+        const { won, drew } = getMatchOutcome(m, teamName);
+        const pensNote = m.status === 'PEN' ? ' on penalties' : '';
 
-        if (ts > os) {
+        if (won) {
           const pts = m.round === 'group'
             ? SCORING.group_win + (!TIER_A.has(teamName) ? SCORING.group_win_bonus : 0)
             : (SCORING[ROUND_SCORE_KEY[m.round]] ?? 0);
@@ -149,10 +152,10 @@ class NotificationEngine {
           const rankStr = rank ? ` (now ${rank}${_ordinal(rank)})` : '';
           events.push({
             key,
-            title: `✅ ${flag} ${teamName} win!`,
+            title: `✅ ${flag} ${teamName} win${pensNote}!`,
             body:  `${owner} +${pts} pts${rankStr} · ${ts}–${os} vs ${opp}`,
           });
-        } else if (ts === os) {
+        } else if (drew) {
           events.push({
             key,
             title: `➖ ${flag} ${teamName} draw`,
@@ -161,7 +164,7 @@ class NotificationEngine {
         } else {
           events.push({
             key,
-            title: `❌ ${flag} ${teamName} lose`,
+            title: `❌ ${flag} ${teamName} lose${pensNote}`,
             body:  `${owner} earns no pts · ${ts}–${os} vs ${opp}`,
           });
         }
@@ -209,12 +212,10 @@ class NotificationEngine {
       const prevM = prevState.matches?.[m.matchId];
       if (prevM && isFinished(prevM.status)) continue;
 
-      for (const [teamName, isHome] of [[m.homeTeam, true], [m.awayTeam, false]]) {
+      for (const teamName of [m.homeTeam, m.awayTeam]) {
         const owner = TEAM_OWNER[teamName];
         if (!owner) continue;
-        const ts = isHome ? m.homeScore : m.awayScore;
-        const os = isHome ? m.awayScore : m.homeScore;
-        if (ts >= os) continue;
+        if (!getMatchOutcome(m, teamName).lost) continue;
 
         const key = `elim_ko_${m.matchId}_${teamName}`;
         if (sent.has(key)) continue;
@@ -223,13 +224,14 @@ class NotificationEngine {
         const round   = { round_of_32: 'Round of 32', round_of_16: 'Round of 16',
                           quarterfinal: 'Quarterfinal', semifinal: 'Semifinal',
                           final: 'the final' }[m.round] || m.round;
+        const pensNote = m.status === 'PEN' ? ' on penalties' : '';
         const partner = (PARTICIPANTS[owner] || []).find(t => t !== teamName);
         events.push({
           key,
           title: `💀 ${flag} ${teamName} eliminated`,
           body:  partner
-            ? `Out in the ${round}. ${owner}'s hopes rest on ${partner}.`
-            : `${owner} is eliminated in the ${round}.`,
+            ? `Out in the ${round}${pensNote}. ${owner}'s hopes rest on ${partner}.`
+            : `${owner} is eliminated in the ${round}${pensNote}.`,
         });
       }
     }

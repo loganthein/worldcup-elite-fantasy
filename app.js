@@ -484,7 +484,12 @@ class DataLayer {
   /**
    * Convert ESPN event objects into our internal match format:
    * { matchId, homeTeam, awayTeam, homeScore, awayScore,
-   *   status, statusLong, elapsed, round, date }
+   *   homeWinner, awayWinner, status, statusLong, elapsed, round, date }
+   *
+   * homeWinner/awayWinner come straight from ESPN's per-competitor `winner`
+   * flag. For knockout matches decided on penalties (status 'PEN'), the
+   * score stays level but one side's `winner` flag is true — that's the
+   * only signal that a match went to a shootout and who won it.
    *
    * Skips placeholder entries ("Group A Winner", etc.) that appear
    * in knockout brackets before those teams are determined.
@@ -522,6 +527,8 @@ class DataLayer {
         awayTeam,
         homeScore:  isPre ? null : parseInt(home.score),
         awayScore:  isPre ? null : parseInt(away.score),
+        homeWinner: isPre ? null : (typeof home.winner === 'boolean' ? home.winner : null),
+        awayWinner: isPre ? null : (typeof away.winner === 'boolean' ? away.winner : null),
         status,
         statusLong: st.description || st.name,
         elapsed,
@@ -595,6 +602,30 @@ const ROUND_SCORE_KEY = {
   semifinal:    'semifinal',
   final:        'champion',
 };
+
+// ── Match outcome (penalty-shootout aware) ─────────────────────────────────────
+
+/**
+ * Determine whether a team won, drew, or lost a finished match.
+ *
+ * Knockout matches can't actually end in a draw — a 'PEN' status means the
+ * score stayed level and the shootout decided it, so we use ESPN's per-side
+ * `winner` flag instead of the scoreline in that case. Everywhere else (group
+ * draws, regular/AET wins) the scoreline is authoritative.
+ */
+function getMatchOutcome(m, teamName) {
+  const isHome    = m.homeTeam === teamName;
+  const teamScore = isHome ? m.homeScore  : m.awayScore;
+  const oppScore  = isHome ? m.awayScore  : m.homeScore;
+  const teamWon   = isHome ? m.homeWinner : m.awayWinner;
+  const oppWon    = isHome ? m.awayWinner : m.homeWinner;
+
+  if (m.status === 'PEN' && typeof teamWon === 'boolean' && typeof oppWon === 'boolean') {
+    return { won: teamWon, lost: oppWon, drew: false };
+  }
+
+  return { won: teamScore > oppScore, lost: teamScore < oppScore, drew: teamScore === oppScore };
+}
 
 // ── Group lookup helper ────────────────────────────────────────────────────────
 
@@ -693,13 +724,11 @@ function determineGroupWinners(matches) {
 function _maxRemainingPts(teamName, matches, advancedTeams, groupWinners) {
   const tier = scoringFor(teamName);
 
-  // Eliminated: lost a knockout match
+  // Eliminated: lost a knockout match (including on penalties)
   for (const m of matches) {
     if (!isFinished(m.status) || m.round === 'group') continue;
     if (m.homeTeam !== teamName && m.awayTeam !== teamName) continue;
-    const myScore  = m.homeTeam === teamName ? m.homeScore : m.awayScore;
-    const oppScore = m.homeTeam === teamName ? m.awayScore : m.homeScore;
-    if (myScore < oppScore) return 0;
+    if (getMatchOutcome(m, teamName).lost) return 0;
   }
 
   // Group counts
@@ -744,9 +773,7 @@ function _maxRemainingPts(teamName, matches, advancedTeams, groupWinners) {
     if (m.status === 'NS' || isLive(m.status)) {
       if (idx > currentKoIdx) currentKoIdx = idx;
     } else if (isFinished(m.status)) {
-      const myScore  = m.homeTeam === teamName ? m.homeScore : m.awayScore;
-      const oppScore = m.homeTeam === teamName ? m.awayScore : m.homeScore;
-      if (myScore > oppScore && idx + 1 > currentKoIdx) currentKoIdx = idx + 1;
+      if (getMatchOutcome(m, teamName).won && idx + 1 > currentKoIdx) currentKoIdx = idx + 1;
     }
   }
 
@@ -787,10 +814,7 @@ function _scoreTeam(teamName, matches, advancedTeams, groupWinners) {
     if (!isFinished(m.status)) continue;
     if (m.homeTeam !== teamName && m.awayTeam !== teamName) continue;
 
-    const teamScore = m.homeTeam === teamName ? m.homeScore : m.awayScore;
-    const oppScore  = m.homeTeam === teamName ? m.awayScore : m.homeScore;
-    const won  = teamScore > oppScore;
-    const drew = teamScore === oppScore;
+    const { won, drew } = getMatchOutcome(m, teamName);
 
     if (m.round === 'group') {
       if (won)       wins++;
@@ -829,10 +853,7 @@ function _buildScoreHistory(teamNames, matches, advancedTeams, groupWinners) {
     for (const teamName of teamNames) {
       if (m.homeTeam !== teamName && m.awayTeam !== teamName) continue;
 
-      const teamScore = m.homeTeam === teamName ? m.homeScore : m.awayScore;
-      const oppScore  = m.homeTeam === teamName ? m.awayScore : m.homeScore;
-      const won  = teamScore > oppScore;
-      const drew = teamScore === oppScore;
+      const { won, drew } = getMatchOutcome(m, teamName);
       const tier = scoringFor(teamName);
 
       // Both group bonuses fire on the team's first knockout appearance
@@ -1293,7 +1314,8 @@ function _buildMatchRow(m) {
 
   let centerHtml;
   if (finished) {
-    centerHtml = `<span class="sched-score is-final">${m.homeScore}–${m.awayScore}</span>`;
+    const pensSuffix = m.status === 'PEN' ? ' <span class="sched-pens">(PK)</span>' : '';
+    centerHtml = `<span class="sched-score is-final">${m.homeScore}–${m.awayScore}${pensSuffix}</span>`;
   } else if (live) {
     const elapsed = m.elapsed != null ? `${m.elapsed}'` : 'LIVE';
     centerHtml = `<span class="sched-score is-live">${m.homeScore ?? 0}–${m.awayScore ?? 0}<span class="sched-live-dot"> ●</span></span>`;
@@ -1301,7 +1323,7 @@ function _buildMatchRow(m) {
     centerHtml = `<span class="sched-vs">vs</span>`;
   }
 
-  const statusLabel = finished ? 'FT' : live ? (m.elapsed != null ? `${m.elapsed}'` : '●') : timeStr;
+  const statusLabel = finished ? (m.status === 'PEN' ? 'FT-PEN' : 'FT') : live ? (m.elapsed != null ? `${m.elapsed}'` : '●') : timeStr;
 
   const row = document.createElement('div');
   row.className = `sched-match${live ? ' is-live' : ''}${finished ? ' is-final' : ''}`;
@@ -1471,11 +1493,7 @@ function buildActivityFeed(matches) {
       const owner = TEAM_OWNER[teamName];
       if (!owner) continue;
 
-      const isHome    = m.homeTeam === teamName;
-      const teamScore = isHome ? m.homeScore : m.awayScore;
-      const oppScore  = isHome ? m.awayScore : m.homeScore;
-      const won  = teamScore > oppScore;
-      const drew = teamScore === oppScore;
+      const { won, drew } = getMatchOutcome(m, teamName);
       const tier = scoringFor(teamName);
 
       // Both group bonuses fire on the team's first knockout appearance
@@ -1519,6 +1537,7 @@ function buildActivityFeed(matches) {
           date: m.date, owner, team: teamName, event, pts,
           homeTeam: m.homeTeam, awayTeam: m.awayTeam,
           homeScore: m.homeScore, awayScore: m.awayScore, matchId: m.matchId,
+          wentToPens: m.status === 'PEN',
         });
       }
     }
@@ -1548,7 +1567,7 @@ function _buildFeedItem(item) {
     resultHtml = `
       <div class="feed-result">
         <span class="feed-result-team">${homeFlag}\u202f${escHtml(item.homeTeam)}</span>
-        <span class="feed-result-score">${item.homeScore}–${item.awayScore}</span>
+        <span class="feed-result-score">${item.homeScore}–${item.awayScore}${item.wentToPens ? ' <span class="feed-result-pens">(PK)</span>' : ''}</span>
         <span class="feed-result-team">${awayFlag}\u202f${escHtml(item.awayTeam)}</span>
       </div>`;
   }
